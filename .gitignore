@@ -1,0 +1,11 @@
+node_modules/
+.next/
+dist/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Secrets: only .env.example is committed
+.env
+.env.*
+!.env.example
