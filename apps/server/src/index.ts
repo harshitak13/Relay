@@ -1,27 +1,26 @@
-import { createServer } from "node:http";
-import { createApp } from "./app";
 import { config } from "./config";
-import { closeDb } from "./db";
+import { startServer } from "./server";
 
-const { port } = config(); // throws now, at startup, if .env is incomplete
+const { port, nodeId } = config(); // throws now, at startup, if .env is incomplete
 
-// We create the http.Server ourselves instead of calling app.listen(): in Phase 2 the
-// WebSocket server attaches to this same server, sharing port 4000 with the REST API.
-const server = createServer(createApp());
+const server = await startServer(port);
+console.log(`Relay server ${nodeId} listening on http://localhost:${server.port}`);
 
-server.listen(port, () => {
-  console.log(`Relay server listening on http://localhost:${port}`);
-});
-
-// Graceful shutdown: stop accepting connections, let in-flight requests finish, then close
-// the DB pool. Matters more from Phase 2 on (open WebSockets) and in the Phase 7 chaos test,
-// where we compare a clean shutdown with a hard kill.
+// Graceful shutdown (Ctrl+C, deploys). A crash (kill -9) skips all of this, and that must be
+// fine too: leases and presence simply expire. `npm run chaos` proves it.
+let stopping = false;
 function shutdown(signal: string) {
+  if (stopping) return;
+  stopping = true;
   console.log(`${signal} received, shutting down`);
-  server.close(() => {
-    void closeDb().then(() => process.exit(0));
-  });
-  setTimeout(() => process.exit(1), 5000).unref();
+  setTimeout(() => process.exit(1), 8_000).unref();
+  server.stop().then(
+    () => process.exit(0),
+    (err: unknown) => {
+      console.error(err);
+      process.exit(1);
+    },
+  );
 }
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
