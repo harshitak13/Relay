@@ -3,8 +3,7 @@ import { validateRegistration } from "./validation";
 
 const valid = { email: "riya@ecell.in", name: "Riya", password: "correct-horse" };
 
-// YOUR TURN: remove `.skip` once you've implemented validateRegistration.
-describe.skip("validateRegistration", () => {
+describe("validateRegistration", () => {
   it("accepts a valid registration", () => {
     expect(validateRegistration(valid)).toEqual({});
   });

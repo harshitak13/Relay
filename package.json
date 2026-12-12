@@ -12,7 +12,11 @@
     "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "chaos": "npm run chaos -w @relay/server --",
+    "scale:up": "docker compose up -d --wait postgres redis && node scripts/create-scale-db.mjs && docker compose --profile scale up -d --build --wait",
+    "scale:down": "docker compose --profile scale rm -sf nginx web server1 server2 server3",
+    "loadtest": "docker compose --profile loadtest run --rm k6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

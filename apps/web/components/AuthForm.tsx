@@ -2,11 +2,20 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type MouseEvent } from "react";
 import { validateRegistration, type ValidationErrors } from "@relay/shared";
 import { api, ApiRequestError } from "@/lib/api";
 
 type Mode = "login" | "register";
+
+/**
+ * Where to go after signing in (e.g. back to an invite link). Only paths on THIS site: otherwise
+ * /login?next=https://evil.example would make our login page a stepping stone for phishing.
+ */
+function nextPath(): string {
+  const next = new URLSearchParams(location.search).get("next") ?? "";
+  return /^\/(?![/\\])/.test(next) ? next : "/dashboard";
+}
 
 export function AuthForm({ mode }: { mode: Mode }) {
   const router = useRouter();
@@ -32,7 +41,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
     try {
       if (mode === "register") await api.register({ email, name, password });
       else await api.login({ email, password });
-      router.replace("/dashboard");
+      router.replace(nextPath());
     } catch (err) {
       if (err instanceof ApiRequestError) {
         setFieldErrors((err.body.fields ?? {}) as ValidationErrors);
@@ -44,6 +53,12 @@ export function AuthForm({ mode }: { mode: Mode }) {
       setSubmitting(false);
     }
   }
+
+  /** Switching between "sign in" and "create account" must not forget the invite link. */
+  const keepNext = (path: string) => (e: MouseEvent) => {
+    e.preventDefault();
+    router.push(path + location.search);
+  };
 
   const isRegister = mode === "register";
 
@@ -91,11 +106,17 @@ export function AuthForm({ mode }: { mode: Mode }) {
         <p className="muted">
           {isRegister ? (
             <>
-              Already have an account? <Link href="/login">Sign in</Link>
+              Already have an account?{" "}
+              <Link href="/login" onClick={keepNext("/login")}>
+                Sign in
+              </Link>
             </>
           ) : (
             <>
-              New here? <Link href="/register">Create an account</Link>
+              New here?{" "}
+              <Link href="/register" onClick={keepNext("/register")}>
+                Create an account
+              </Link>
             </>
           )}
         </p>

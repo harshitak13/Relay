@@ -29,7 +29,7 @@ function cookieOptions(maxAgeMs: number): CookieOptions {
     // ("evil.com submits a form to our API using your cookies").
     sameSite: "lax",
     // secure: HTTPS only. Off in local dev because localhost is plain HTTP.
-    secure: config().isProduction,
+    secure: config().secureCookies,
     path: "/",
     maxAge: maxAgeMs,
   };
@@ -53,28 +53,29 @@ export async function issueSession(res: Response, userId: string): Promise<void>
   res.cookie(REFRESH_COOKIE, refreshToken, cookieOptions(REFRESH_TTL_DAYS * 24 * 60 * 60 * 1000));
 }
 
-function cookie(req: Request, name: string): string | undefined {
-  const value: unknown = req.cookies?.[name];
+type Cookies = Record<string, unknown> | undefined;
+
+function cookie(cookies: Cookies, name: string): string | undefined {
+  const value = cookies?.[name];
   return typeof value === "string" ? value : undefined;
 }
 
 /**
- * Who is making this request? Returns null if nobody is signed in.
+ * Who do these cookies belong to? Null if nobody is signed in.
  * Fast path: a valid access token (no DB). Slow path: the access token expired, so look up
- * the refresh token in the DB and, if the session is still live, quietly issue a fresh
- * access cookie. The browser never notices it was expired.
+ * the refresh token in the DB; `renewed` tells the caller to hand out a fresh access token.
+ * Used directly by the WebSocket handshake, which has no Response to set cookies on.
  */
-export async function resolveSession(
-  req: Request,
-  res: Response,
-): Promise<AccessTokenPayload | null> {
-  const access = cookie(req, ACCESS_COOKIE);
+export async function authenticateCookies(
+  cookies: Cookies,
+): Promise<{ payload: AccessTokenPayload; renewed: boolean } | null> {
+  const access = cookie(cookies, ACCESS_COOKIE);
   if (access) {
     const payload = verifyAccessToken(access, config().jwtSecret);
-    if (payload) return payload;
+    if (payload) return { payload, renewed: false };
   }
 
-  const refresh = cookie(req, REFRESH_COOKIE);
+  const refresh = cookie(cookies, REFRESH_COOKIE);
   if (!refresh) return null;
 
   const { rows } = await db().query<{ id: string; user_id: string }>(
@@ -84,16 +85,38 @@ export async function resolveSession(
   );
   const session = rows[0];
   if (!session) return null;
+  return { payload: { sub: session.user_id, sid: session.id }, renewed: true };
+}
 
-  const payload = { sub: session.user_id, sid: session.id };
-  setAccessCookie(res, payload);
-  return payload;
+/**
+ * Who is making this request? If the access token had expired but the session is still live,
+ * quietly sets a fresh access cookie. The browser never notices it was expired.
+ */
+export async function resolveSession(
+  req: Request,
+  res: Response,
+): Promise<AccessTokenPayload | null> {
+  const session = await authenticateCookies(req.cookies as Cookies);
+  if (session?.renewed) setAccessCookie(res, session.payload);
+  return session?.payload ?? null;
+}
+
+/**
+ * Which of these sessions have been logged out? A WebSocket is authenticated once, at the
+ * start, and can stay open for days, so live connections are re-checked with this.
+ */
+export async function revokedSessions(sids: string[]): Promise<Set<string>> {
+  const { rows } = await db().query<{ id: string }>(
+    "SELECT id FROM sessions WHERE id = ANY($1) AND (revoked_at IS NOT NULL OR expires_at <= now())",
+    [sids],
+  );
+  return new Set(rows.map((r) => r.id));
 }
 
 /** Logout: revoke the session row (so the refresh token is dead) and clear both cookies. */
 export async function endSession(req: Request, res: Response): Promise<void> {
-  const refresh = cookie(req, REFRESH_COOKIE);
-  const access = cookie(req, ACCESS_COOKIE);
+  const refresh = cookie(req.cookies as Cookies, REFRESH_COOKIE);
+  const access = cookie(req.cookies as Cookies, ACCESS_COOKIE);
   const sid = access ? verifyAccessToken(access, config().jwtSecret)?.sid : undefined;
 
   if (refresh || sid) {
