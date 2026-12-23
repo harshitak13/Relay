@@ -1,84 +1,47 @@
-# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
+# Render Blueprint, FREE plan: Dashboard -> New -> Blueprint -> pick this repo.
 #
-#   browser --HTTPS--> relay-proxy (public, Caddy) --> relay-server (private, API + WebSockets)
-#                                                  --> relay-web    (private, Next.js)
-#   relay-server --> relay-db (Postgres) and relay-redis (Key Value)
+#   browser --HTTPS--> relay (one free web service: Caddy + API server + Next.js, see infra/render/)
+#                        --> Postgres on Neon (free, doesn't expire; paste its URL when asked)
+#                        --> relay-redis (free Render Key Value)
 #
-# Everything is on paid plans on purpose. Free web services sleep after 15 idle minutes, which
-# drops every WebSocket; free Postgres is deleted after 30 days; private services have no free plan.
-# All services must be in the same region to share the private network (omitted = Render's default).
+# Free-plan trade-offs: the service sleeps after 15 idle minutes and takes about a minute to wake
+# (edits made meanwhile wait in the browser), and it has 512 MB of memory. Render's own free
+# Postgres is deleted after 30 days, which is why the database lives on Neon instead.
+# The service and Key Value must be in the same region, and close to the database: the Neon
+# database is in ap-southeast-1 (Singapore), so everything runs in Render's Singapore region.
 
 services:
   - type: web
-    name: relay-proxy
+    name: relay
     runtime: docker
-    plan: 0.5c-512mb
-    dockerfilePath: ./infra/render/proxy.Dockerfile
+    plan: free
+    region: singapore
+    dockerfilePath: ./infra/render/Dockerfile
     dockerContext: .
     healthCheckPath: /proxy-health
     envVars:
       - key: PORT
         value: "10000"
-      - key: SERVER_HOST
-        fromService:
-          type: pserv
-          name: relay-server
-          property: host
-      - key: WEB_HOST
-        fromService:
-          type: pserv
-          name: relay-web
-          property: host
-
-  - type: pserv
-    name: relay-server
-    runtime: docker
-    plan: 0.5c-512mb
-    dockerfilePath: ./infra/render/server.Dockerfile
-    dockerContext: .
-    # Start with 1. The code supports more (leases + fencing), but the proxy would then need
-    # Caddy's `dynamic a` upstreams to spread connections over every instance.
-    numInstances: 1
-    envVars:
       - key: NODE_ENV
         value: production # also turns on Secure cookies
-      - key: SERVER_PORT
-        value: "4000"
       - key: NODE_NAME
         value: render
       - key: JWT_SECRET
         generateValue: true # 256 random bits, base64: passes the 32-character check
       - key: DATABASE_URL
-        fromDatabase:
-          name: relay-db
-          property: connectionString
+        sync: false # Neon's DIRECT connection string (not the -pooler one); Render asks for it
       - key: REDIS_URL
         fromService:
           type: keyvalue
           name: relay-redis
           property: connectionString
       - key: ANTHROPIC_API_KEY
-        sync: false # optional; Render asks for it when the Blueprint is created
-
-  - type: pserv
-    name: relay-web
-    runtime: docker
-    plan: 0.5c-512mb
-    # The root Dockerfile's last stage is `web`: `next start --port 3000`.
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
-    envVars:
-      - key: NODE_ENV
-        value: production
+        sync: false # optional; leave blank for rule-based summaries
 
   - type: keyvalue
     name: relay-redis
+    region: singapore
+    plan: free # 25 MB, cleared on restart: fine, Relay keeps only temporary data in Redis
     ipAllowList: [] # private network only
     # BullMQ requires noeviction: an evicted job key corrupts the queue.
     maxmemoryPolicy: noeviction
-
-databases:
-  - name: relay-db
-    databaseName: relay
-    user: relay
-    ipAllowList: [] # private network only
