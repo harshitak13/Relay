@@ -1,0 +1,29 @@
+# The one public entry point on Render: does the job infra/nginx.conf does locally.
+# The page, /api and /ws must share ONE origin: the auth cookies are SameSite=Lax, and the
+# WebSocket check compares the page's Origin with the Host header (Caddy passes Host through).
+# Render terminates HTTPS in front of this, so Caddy itself only speaks plain HTTP.
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT} {
+	# Render's health check. Answered here so a restarting API server doesn't block deploys.
+	handle /proxy-health {
+		respond "ok"
+	}
+
+	# WebSocket upgrades are proxied automatically.
+	handle /ws {
+		reverse_proxy {$SERVER_HOST}:4000
+	}
+
+	# Strips the /api prefix, like `proxy_pass http://relay_servers/;` in nginx.conf.
+	handle_path /api/* {
+		reverse_proxy {$SERVER_HOST}:4000
+	}
+
+	handle {
+		reverse_proxy {$WEB_HOST}:3000
+	}
+}

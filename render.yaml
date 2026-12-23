@@ -1,0 +1,84 @@
+# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
+#
+#   browser --HTTPS--> relay-proxy (public, Caddy) --> relay-server (private, API + WebSockets)
+#                                                  --> relay-web    (private, Next.js)
+#   relay-server --> relay-db (Postgres) and relay-redis (Key Value)
+#
+# Everything is on paid plans on purpose. Free web services sleep after 15 idle minutes, which
+# drops every WebSocket; free Postgres is deleted after 30 days; private services have no free plan.
+# All services must be in the same region to share the private network (omitted = Render's default).
+
+services:
+  - type: web
+    name: relay-proxy
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./infra/render/proxy.Dockerfile
+    dockerContext: .
+    healthCheckPath: /proxy-health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: SERVER_HOST
+        fromService:
+          type: pserv
+          name: relay-server
+          property: host
+      - key: WEB_HOST
+        fromService:
+          type: pserv
+          name: relay-web
+          property: host
+
+  - type: pserv
+    name: relay-server
+    runtime: docker
+    plan: 0.5c-512mb
+    dockerfilePath: ./infra/render/server.Dockerfile
+    dockerContext: .
+    # Start with 1. The code supports more (leases + fencing), but the proxy would then need
+    # Caddy's `dynamic a` upstreams to spread connections over every instance.
+    numInstances: 1
+    envVars:
+      - key: NODE_ENV
+        value: production # also turns on Secure cookies
+      - key: SERVER_PORT
+        value: "4000"
+      - key: NODE_NAME
+        value: render
+      - key: JWT_SECRET
+        generateValue: true # 256 random bits, base64: passes the 32-character check
+      - key: DATABASE_URL
+        fromDatabase:
+          name: relay-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: relay-redis
+          property: connectionString
+      - key: ANTHROPIC_API_KEY
+        sync: false # optional; Render asks for it when the Blueprint is created
+
+  - type: pserv
+    name: relay-web
+    runtime: docker
+    plan: 0.5c-512mb
+    # The root Dockerfile's last stage is `web`: `next start --port 3000`.
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+  - type: keyvalue
+    name: relay-redis
+    ipAllowList: [] # private network only
+    # BullMQ requires noeviction: an evicted job key corrupts the queue.
+    maxmemoryPolicy: noeviction
+
+databases:
+  - name: relay-db
+    databaseName: relay
+    user: relay
+    ipAllowList: [] # private network only

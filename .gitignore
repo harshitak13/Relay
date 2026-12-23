@@ -4,6 +4,7 @@ dist/
 coverage/
 *.tsbuildinfo
 next-env.d.ts
+docs/
 
 # Secrets: only .env.example is committed
 .env
